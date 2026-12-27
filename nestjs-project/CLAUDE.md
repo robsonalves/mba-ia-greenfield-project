@@ -34,6 +34,12 @@ docker compose exec nestjs-api npm run start:dev
 Services:
 - `nestjs-api` — NestJS API, port `3000`
 - `db` — PostgreSQL 17, port `5432`, database `streamtube`, user/password `streamtube`
+- `redis` — Redis 7, port `6379` — BullMQ `video-processing` queue backend
+- `storage` — SeaweedFS S3 gateway, port `8333` — S3-compatible object storage
+  (bucket `streamtube-videos`). Reference target is MinIO; swapped for SeaweedFS
+  because MinIO's images are no longer publicly pullable (same AWS S3 SDK code).
+- `video-worker` — the BullMQ consumer that processes videos (ffprobe + ffmpeg
+  thumbnail). Same image as the API; runs `npm run start:worker:dev`.
 
 All verification and teardown commands run on the **host machine**:
 
@@ -148,6 +154,32 @@ NestJS with standard module structure. Source lives in `src/`, compiled output i
 
 - Each domain feature gets its own module (e.g., `UsersModule`, `VideosModule`) registered in `AppModule`
 - Controllers handle HTTP routing; Services hold business logic; both are scoped to their module
+
+### Videos module (Phase 03)
+
+`src/videos/` owns video upload, processing and playback; `src/storage/`,
+`src/queue/` and `src/worker/` are its infrastructure.
+
+- **Upload (10GB, off the API):** `POST /videos` pre-registers a draft and returns
+  presigned multipart part URLs; the client `PUT`s parts straight to object storage;
+  `POST /videos/:id/complete` finalizes the multipart upload and enqueues processing.
+  The file never transits the API.
+- **Processing:** `POST .../complete` adds a `process-video` job to the BullMQ
+  `video-processing` queue (`src/videos/videos.constants.ts`). The `video-worker`
+  container (`src/worker/`) consumes it: downloads the source, runs `ffprobe`
+  (duration + metadata) and `ffmpeg` (thumbnail), uploads the thumbnail and marks
+  the video `ready`; on failure it marks `error` and BullMQ retries.
+- **Status lifecycle:** `draft → processing → ready | error`.
+- **Playback (public):** `GET /videos/:publicId` (metadata),
+  `GET /videos/:publicId/stream` (HTTP Range → `206`/`200`, piped from storage),
+  `GET /videos/:publicId/download` (`302` to a presigned URL),
+  `GET /videos/:publicId/thumbnail`. `:publicId` is a short unique base62 handle,
+  separate from the uuid PK.
+- **Storage:** `StorageService` wraps the AWS S3 SDK (v3). Local server is the
+  `storage` Compose service (SeaweedFS S3 gateway); production swaps `S3_ENDPOINT`
+  and credentials for Amazon S3 / MinIO.
+- **Worker commands:** `npm run start:worker:dev` (ts-node, used by the
+  `video-worker` container) / `npm run start:worker` (compiled).
 
 ## Code Conventions
 
