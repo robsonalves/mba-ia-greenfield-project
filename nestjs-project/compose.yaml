@@ -1,6 +1,6 @@
 services:
   nestjs-api:
-    build: 
+    build:
       context: .
       dockerfile: Dockerfile.dev
     ports:
@@ -12,6 +12,28 @@ services:
         condition: service_healthy
       mailpit:
         condition: service_started
+      redis:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
+
+  # Video processing worker: same image/code as the API, but runs the BullMQ
+  # consumer entrypoint instead of the HTTP server. Pulls jobs from Redis,
+  # reads the source from object storage, runs ffprobe/ffmpeg and writes back.
+  video-worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.dev
+    command: npm run start:worker:dev
+    volumes:
+      - .:/home/node/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      storage:
+        condition: service_healthy
 
   db:
     image: postgres:17
@@ -33,4 +55,34 @@ services:
       - "1025:1025"
       - "8025:8025"
 
+  # Message queue backend for BullMQ (video processing jobs).
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
+  # S3-compatible object storage for video files and thumbnails.
+  # SeaweedFS exposes an S3 gateway (port 8333); the application talks to it
+  # through the AWS S3 SDK exactly as it would to Amazon S3 or MinIO — in
+  # production the endpoint/credentials are swapped with no code change.
+  # (MinIO is the reference choice; its images are no longer publicly pullable,
+  # so this uses SeaweedFS, which is equally S3-compatible — see ADR 0003.)
+  storage:
+    image: chrislusf/seaweedfs:latest
+    command: server -dir=/data -s3 -s3.config=/etc/seaweedfs/s3.json -ip.bind=0.0.0.0
+    volumes:
+      - ./seaweedfs/s3.json:/etc/seaweedfs/s3.json:ro
+    ports:
+      - "8333:8333"
+      - "9333:9333"
+      - "8888:8888"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status || exit 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
