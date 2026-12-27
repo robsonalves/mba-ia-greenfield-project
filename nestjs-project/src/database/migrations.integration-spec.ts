@@ -31,12 +31,23 @@ describe('Database migrations (integration)', () => {
 
     await dataSource.initialize();
 
+    // Other suites create the "videos" table (via synchronize); it has an FK to
+    // "channels", so drop it (and its enum) first — serially — before the
+    // parallel drops below, to avoid racing the channels drop.
+    await dataSource.query(`DROP TABLE IF EXISTS "videos" CASCADE`);
+    await dataSource.query(`DROP TYPE IF EXISTS "videos_status_enum"`);
+
     await Promise.all([
       ...MANAGED_TABLES.map((table) =>
         dataSource.query(`DROP TABLE IF EXISTS "${table}" CASCADE`),
       ),
       dataSource.query(`DROP TABLE IF EXISTS "migrations" CASCADE`),
     ]);
+    // DROP TABLE leaves the enum type behind; drop it too so re-running the
+    // migrations (which CREATE TYPE) is isolated from a synchronize-built schema.
+    await dataSource.query(
+      `DROP TYPE IF EXISTS "verification_tokens_type_enum"`,
+    );
   });
 
   afterAll(async () => {
